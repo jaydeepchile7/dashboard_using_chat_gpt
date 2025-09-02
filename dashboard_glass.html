@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Interactive Sales Performance Dashboard</title>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 20px;
+      background: #e0f7fa; /* icy blue */
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    h2 {
+      text-align: center;
+      margin-bottom: 20px;
+      color: #004d66;
+      text-shadow: 1px 1px 3px rgba(255,255,255,0.6);
+    }
+    #upload-section {
+      text-align: center;
+      margin-bottom: 30px;
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 16px;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding: 20px;
+      box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1);
+    }
+    .chart-container {
+      margin: 20px auto;
+      width: 40%; /* adjusted width */
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 20px;
+      backdrop-filter: blur(15px);
+      -webkit-backdrop-filter: blur(15px);
+      box-shadow: 0 8px 32px rgba(31, 38, 135, 0.37);
+      padding: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+    .chart-container > .plotly-graph-div {
+      width: 100% !important;
+      height: 500px !important;
+    }
+    #controls {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    select, input[type="text"], button {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.3);
+      background: rgba(255,255,255,0.25);
+      color: #004d66;
+      font-weight: bold;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      cursor: pointer;
+    }
+    button:hover {
+      background: rgba(255,255,255,0.4);
+    }
+  </style>
+</head>
+<body>
+
+  <h2>Interactive Sales Performance Dashboard</h2>
+
+  <div id="upload-section">
+    <input type="file" id="fileInput" accept=".json" />
+    <p>Select your JSON file to generate the dashboard (employee/sales JSON).</p>
+    <div id="controls" style="display:none;">
+      <label>
+        Department:
+        <select id="deptFilter"><option value="__all__">All</option></select>
+      </label>
+      <label>
+        Country:
+        <select id="countryFilter"><option value="__all__">All</option></select>
+      </label>
+      <button id="applyFilters">Apply Filters</button>
+      <button id="resetFilters">Reset</button>
+    </div>
+  </div>
+
+  <div id="salaryByDept" class="chart-container"></div>
+  <div id="attrition" class="chart-container"></div>
+  <div id="ageByDept" class="chart-container"></div>
+  <div id="salaryVsBonus" class="chart-container"></div>
+  <div id="geoDist" class="chart-container"></div>
+
+  <script>
+    let rawData = [];
+    const fileInput = document.getElementById('fileInput');
+    const deptFilter = document.getElementById('deptFilter');
+    const countryFilter = document.getElementById('countryFilter');
+    const controls = document.getElementById('controls');
+    const applyBtn = document.getElementById('applyFilters');
+    const resetBtn = document.getElementById('resetFilters');
+
+    fileInput.addEventListener('change', handleFile);
+    applyBtn.addEventListener('click', applyFilters);
+    resetBtn.addEventListener('click', resetFilters);
+
+    function handleFile(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          const data = JSON.parse(e.target.result);
+          if (!Array.isArray(data)) {
+            alert("JSON should be an array of objects. Please upload the correct file.");
+            return;
+          }
+          rawData = data;
+          populateFilterOptions(data);
+          controls.style.display = 'flex';
+          generateDashboard(data);
+        } catch (err) {
+          alert("Invalid JSON file. Please upload a valid dataset.");
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function populateFilterOptions(data) {
+      const depts = Array.from(new Set(data.map(d => d.Department).filter(Boolean))).sort();
+      const countries = Array.from(new Set(data.map(d => d.Country).filter(Boolean))).sort();
+
+      deptFilter.innerHTML = '<option value="__all__">All</option>' + depts.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('');
+      countryFilter.innerHTML = '<option value="__all__">All</option>' + countries.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    }
+
+    function escapeHtml(text) {
+      return String(text).replace(/[&<>"']/g, function(m) {
+        return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
+      });
+    }
+
+    function applyFilters() {
+      const dept = deptFilter.value;
+      const country = countryFilter.value;
+      let filtered = [...rawData];
+      if (dept !== '__all__') filtered = filtered.filter(r => r.Department === dept);
+      if (country !== '__all__') filtered = filtered.filter(r => r.Country === country);
+      generateDashboard(filtered);
+    }
+
+    function resetFilters() {
+      deptFilter.value = '__all__';
+      countryFilter.value = '__all__';
+      generateDashboard(rawData);
+    }
+
+    function generateDashboard(data) {
+      if (!data || data.length === 0) {
+        Plotly.purge('salaryByDept');
+        Plotly.purge('attrition');
+        Plotly.purge('ageByDept');
+        Plotly.purge('salaryVsBonus');
+        Plotly.purge('geoDist');
+        return;
+      }
+
+      const toNumber = val => {
+        if (val === null || val === undefined || val === '') return NaN;
+        if (typeof val === 'number') return val;
+        const s = String(val).replace(/[%,$]/g, '').trim();
+        return s === '' ? NaN : Number(s);
+      };
+
+      const deptMap = {};
+      data.forEach(emp => {
+        const dept = emp.Department || 'Unknown';
+        const sal = toNumber(emp["Annual Salary"]);
+        if (!deptMap[dept]) deptMap[dept] = { sum: 0, cnt: 0 };
+        if (!isNaN(sal)) { deptMap[dept].sum += sal; deptMap[dept].cnt += 1; }
+      });
+      const depts = Object.keys(deptMap).sort();
+      const avgSalaries = depts.map(d => deptMap[d].cnt ? deptMap[d].sum / deptMap[d].cnt : 0);
+
+      Plotly.newPlot("salaryByDept", [{
+        x: depts,
+        y: avgSalaries,
+        type: 'bar',
+        hoverinfo: 'x+y',
+        marker: {color: 'teal'}
+      }], { title: "Average Salary by Department", margin: {t:40} });
+
+      const active = data.filter(emp => !emp["Exit Date"]).length;
+      const exited = data.filter(emp => emp["Exit Date"]).length;
+      Plotly.newPlot("attrition", [{
+        values: [active, exited],
+        labels: ["Active", "Exited"],
+        type: 'pie',
+        hole: 0.4,
+        textinfo: 'label+percent'
+      }], { title: "Employee Attrition (Active vs Exited)", margin: {t:40} });
+
+      const ageDeptMap = {};
+      data.forEach(emp => {
+        const dept = emp.Department || 'Unknown';
+        const age = toNumber(emp.Age);
+        if (!ageDeptMap[dept]) ageDeptMap[dept] = [];
+        if (!isNaN(age)) ageDeptMap[dept].push(age);
+      });
+      const deptAges = Object.keys(ageDeptMap).sort();
+      const ageTraces = deptAges.map(d => ({ y: ageDeptMap[d], name: d, type: 'box', boxpoints: 'outliers' }));
+      Plotly.newPlot("ageByDept", ageTraces, {title: "Age Distribution by Department", margin: {t:40}});
+
+      const salaries = [], bonuses = [], texts = [];
+      data.forEach(emp => {
+        const sal = toNumber(emp["Annual Salary"]);
+        let bonus = toNumber(emp["Bonus %"]);
+        if (isNaN(bonus)) bonus = 0;
+        if (!isNaN(sal)) {
+          salaries.push(sal);
+          bonuses.push(bonus);
+          texts.push(`${emp["Full Name"] || ''} (${emp.EEID || ''})`);
+        }
+      });
+      Plotly.newPlot("salaryVsBonus", [{
+        x: salaries,
+        y: bonuses,
+        mode: 'markers',
+        type: 'scatter',
+        marker: {size: 10, color: 'purple'},
+        text: texts,
+        hovertemplate: "%{text}<br>Salary: %{x}<br>Bonus %: %{y}<extra></extra>"
+      }], { title: "Salary vs Bonus %", xaxis: {title: "Annual Salary"}, yaxis: {title: "Bonus %"}, margin: {t:40} });
+
+      const countryCounts = {};
+      data.forEach(emp => {
+        const c = emp.Country || 'Unknown';
+        countryCounts[c] = (countryCounts[c] || 0) + 1;
+      });
+      Plotly.newPlot("geoDist", [{
+        type: 'choropleth',
+        locationmode: 'country names',
+        locations: Object.keys(countryCounts),
+        z: Object.values(countryCounts),
+        colorscale: 'Blues',
+        colorbar: {title: "Employee Count"},
+        marker: {line:{color:'rgb(180,180,180)',width:0.5}}
+      }], { title: "Geographic Distribution of Employees", geo: {projection: {type: 'natural earth'}}, margin: {t:40} });
+    }
+  </script>
+
+</body>
+</html>
